@@ -6,15 +6,20 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getCurrentProfile } from "@/lib/supabase/profile";
 import { appOrigin } from "@/lib/app-url";
 import {
+  COVERED_FIELDS,
+  COVERED_FIELD_KEYS,
   FORM_LINK_TTL_DAYS,
   FORM_STAGES,
   MAX_NOMINEES,
+  POLICY_OWNER_BADGE,
+  POLICY_OWNER_SECTIONS,
   effectiveLinkStatus,
   formatFieldValue,
   getFormFields,
   getFormSections,
   isFieldVisible,
   validateNominees,
+  type CoveredPersonInput,
   type FormLinkStatus,
   type FormLinkSummary,
   type FormSnapshot,
@@ -216,7 +221,7 @@ export async function getFormSnapshot(linkId: string): Promise<{ error: string |
   const completed = link.status === "completed";
 
   const { data: draftRow } = await supabase.from("lead_form_links").select("draft, draft_saved_at").eq("id", linkId).maybeSingle();
-  const draft = completed ? null : ((draftRow?.draft as { values?: FormValues; nominees?: NomineeInput[] } | null) ?? null);
+  const draft = completed ? null : ((draftRow?.draft as { values?: FormValues; nominees?: NomineeInput[]; covered?: CoveredPersonInput } | null) ?? null);
 
   const fields = getFormFields(link.stage);
   const columns = Array.from(new Set(fields.map((f) => f.key)));
@@ -233,6 +238,8 @@ export async function getFormSnapshot(linkId: string): Promise<{ error: string |
   const sections = getFormSections(link.stage)
     .map((section) => ({
       title: section.title,
+      // Stage 2 only: the form's own answers belong to the policy owner.
+      badge: link.stage === 2 && POLICY_OWNER_SECTIONS.includes(section.title) ? POLICY_OWNER_BADGE : undefined,
       rows: section.fields
         .filter((f) => isFieldVisible(f, values))
         .map((f) => ({ label: f.label, value: formatFieldValue(f, values[f.key] ?? ""), filled: (values[f.key] ?? "") !== "" })),
@@ -241,8 +248,36 @@ export async function getFormSnapshot(linkId: string): Promise<{ error: string |
 
   let nominees: FormSnapshot["nominees"] = [];
   let documents: FormSnapshot["documents"] = [];
+  let covered: FormSnapshot["covered"] = null;
   let signature: LeadSignatureView | null = null;
   if (link.stage === 2) {
+    // Person covered: the draft's toggle if there is a draft, else whatever is
+    // on file. Read through the signed-in client so RLS decides visibility.
+    let coveredValues: FormValues | null = null;
+    if (draft?.covered) {
+      coveredValues = draft.covered.enabled ? (draft.covered.values ?? {}) : null;
+    } else {
+      const { data: coveredRow } = await supabase
+        .from("lead_covered_persons")
+        .select(COVERED_FIELD_KEYS.join(", "))
+        .eq("lead_id", link.lead_id)
+        .maybeSingle();
+      if (coveredRow) {
+        const r = coveredRow as unknown as Record<string, unknown>;
+        coveredValues = Object.fromEntries(COVERED_FIELD_KEYS.map((k) => [k, asFormString(r[k]).trim()]));
+      }
+    }
+    if (coveredValues) {
+      const cv = coveredValues;
+      covered = {
+        rows: COVERED_FIELDS.filter((f) => isFieldVisible(f, cv)).map((f) => ({
+          label: f.label,
+          value: formatFieldValue(f, cv[f.key] ?? ""),
+          filled: (cv[f.key] ?? "") !== "",
+        })),
+      };
+    }
+
     const draftNominees = draft?.nominees;
     if (Array.isArray(draftNominees)) {
       nominees = draftNominees.map((n) => ({
@@ -265,7 +300,7 @@ export async function getFormSnapshot(linkId: string): Promise<{ error: string |
     }
 
     // Rows come through RLS; only then are signed URLs minted for them.
-    const { data: docRows } = await supabase.from("lead_documents").select("kind, storage_path, uploaded_at").eq("lead_id", link.lead_id);
+    const { data: docRows } = await supabase.from("lead_documents").select("kind, subject, storage_path, uploaded_at").eq("lead_id", link.lead_id);
     documents = await signDocuments((docRows ?? []) as DocumentRow[], 60 * 15);
 
     if (completed) signature = await getLeadSignature(link.lead_id);
@@ -282,6 +317,7 @@ export async function getFormSnapshot(linkId: string): Promise<{ error: string |
       sections,
       nominees,
       documents,
+      covered,
       signature,
     },
   };

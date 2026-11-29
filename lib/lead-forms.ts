@@ -17,19 +17,25 @@ import {
   verifyFormSessionToken,
 } from "@/lib/lead-form-session";
 import {
+  COVERED_FIELDS,
   DOCUMENT_INFO,
   DOCUMENT_MAX_BYTES,
   DOCUMENT_MIME_TYPES,
+  EMPTY_COVERED,
   FORM_STAGES,
   MAX_NOMINEES,
   effectiveLinkStatus,
   formFieldKeys,
   getFormFields,
   isDocumentKind,
+  isDocumentSubject,
   isFieldVisible,
+  validateCoveredValues,
   validateFormValues,
   validateNominees,
+  type CoveredPersonInput,
   type DocumentKind,
+  type DocumentSubject,
   type DocumentView,
   type FieldErrors,
   type FormField,
@@ -59,7 +65,7 @@ export type FormLinkRow = {
   expires_at: string;
   revoked_at: string | null;
   open_count: number;
-  draft: { values?: FormValues; nominees?: NomineeInput[] } | null;
+  draft: { values?: FormValues; nominees?: NomineeInput[]; covered?: CoveredPersonInput } | null;
   submitted_at: string | null;
 };
 
@@ -168,7 +174,7 @@ async function loadLeadNominees(leadId: string): Promise<NomineeInput[]> {
 export const DOCUMENT_BUCKET = "lead-documents";
 const DOCUMENT_URL_TTL_SECONDS = 60 * 60;
 
-export type DocumentRow = { kind: string; storage_path: string; uploaded_at: string };
+export type DocumentRow = { kind: string; storage_path: string; uploaded_at: string; subject?: string | null };
 
 /**
  * Turns stored rows into viewable documents by minting short-lived signed URLs
@@ -188,16 +194,31 @@ export async function signDocuments(rows: DocumentRow[], ttlSeconds = DOCUMENT_U
   const urlByPath = new Map((data ?? []).map((d) => [d.path, d.signedUrl] as const));
   return known.flatMap((r) => {
     const url = urlByPath.get(r.storage_path);
-    return url ? [{ kind: r.kind as DocumentKind, url, uploadedAt: r.uploaded_at }] : [];
+    const subject: DocumentSubject = isDocumentSubject(r.subject) ? r.subject : "owner";
+    return url ? [{ kind: r.kind as DocumentKind, subject, url, uploadedAt: r.uploaded_at }] : [];
   });
 }
 
 async function loadLeadDocumentRows(leadId: string): Promise<DocumentRow[]> {
   const { data } = await createAdminClient()
     .from("lead_documents")
-    .select("kind, storage_path, uploaded_at")
+    .select("kind, subject, storage_path, uploaded_at")
     .eq("lead_id", leadId);
   return (data ?? []) as DocumentRow[];
+}
+
+// ---- Person covered ---------------------------------------------------------------
+
+/** The saved person-covered row as form strings, or null when the lead has none. */
+export async function loadCoveredPerson(leadId: string): Promise<FormValues | null> {
+  const { data } = await createAdminClient()
+    .from("lead_covered_persons")
+    .select(COVERED_FIELDS.map((f) => f.key).join(", "))
+    .eq("lead_id", leadId)
+    .maybeSingle();
+  if (!data) return null;
+  const row = data as unknown as Record<string, unknown>;
+  return Object.fromEntries(COVERED_FIELDS.map((f) => [f.key, toFormString(row[f.key]).trim()]));
 }
 
 const EXT_FOR_MIME: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
@@ -299,6 +320,18 @@ export async function loadPublicFormState(token: string): Promise<PublicFormStat
 
   const documents = link.stage === 2 ? await signDocuments(await loadLeadDocumentRows(link.lead_id)) : [];
 
+  // The toggle is on when the draft says so, or -- with no draft -- when the
+  // lead already has a person covered on file.
+  let covered: CoveredPersonInput = EMPTY_COVERED;
+  if (link.stage === 2) {
+    const drafted = link.draft?.covered;
+    if (drafted) covered = { enabled: !!drafted.enabled, values: drafted.values ?? {} };
+    else {
+      const saved = await loadCoveredPerson(link.lead_id);
+      if (saved) covered = { enabled: true, values: saved };
+    }
+  }
+
   return {
     state: "ready",
     form: {
@@ -310,6 +343,7 @@ export async function loadPublicFormState(token: string): Promise<PublicFormStat
       nominees,
       resumed: link.draft != null || documents.length > 0,
       documents,
+      covered,
     },
   };
 }
@@ -343,6 +377,18 @@ function sanitizeValues(stage: FormStage, input: unknown): FormValues {
   return out;
 }
 
+/** Toggle state plus only the known person-covered keys, as bounded strings. */
+function sanitizeCovered(input: unknown): CoveredPersonInput {
+  if (!input || typeof input !== "object") return EMPTY_COVERED;
+  const raw = input as { enabled?: unknown; values?: unknown };
+  const rawValues = (raw.values && typeof raw.values === "object" ? raw.values : {}) as Record<string, unknown>;
+  const values: FormValues = {};
+  for (const f of COVERED_FIELDS) {
+    if (rawValues[f.key] !== undefined) values[f.key] = str(rawValues[f.key], f.maxLength ?? 100);
+  }
+  return { enabled: raw.enabled === true, values };
+}
+
 function sanitizeNominees(input: unknown): NomineeInput[] {
   if (!Array.isArray(input)) return [];
   return input.slice(0, MAX_NOMINEES).map((n) => {
@@ -362,7 +408,7 @@ function sanitizeNominees(input: unknown): NomineeInput[] {
 
 export async function saveFormDraft(
   token: string,
-  input: { values: FormValues; nominees?: NomineeInput[] },
+  input: { values: FormValues; nominees?: NomineeInput[]; covered?: CoveredPersonInput },
 ): Promise<{ error: string | null; savedAt: string | null }> {
   const ip = await clientIp();
   if (!(await checkRateLimit(`form-save:${token}`, ip, 100, 60 * 60))) {
@@ -375,7 +421,7 @@ export async function saveFormDraft(
 
   const draft = {
     values: sanitizeValues(link.stage, input.values),
-    ...(link.stage === 2 ? { nominees: sanitizeNominees(input.nominees) } : {}),
+    ...(link.stage === 2 ? { nominees: sanitizeNominees(input.nominees), covered: sanitizeCovered(input.covered) } : {}),
   };
   const savedAt = new Date().toISOString();
   const { error } = await createAdminClient()
@@ -408,13 +454,21 @@ async function documentUploadGuard(token: string, bucket: string, max: number): 
   return guard;
 }
 
+// Storage path: <lead_id>/<kind>-<uuid>.<ext> for the policy owner's documents
+// (unchanged, so existing files stay valid) and <lead_id>/covered-<kind>-<uuid>.<ext>
+// for the person covered's.
+function pathPrefix(kind: DocumentKind, subject: DocumentSubject): string {
+  return subject === "covered" ? `covered-${kind}` : kind;
+}
+
 export async function requestDocumentUpload(
   token: string,
   kind: string,
   mimeType: string,
   size: number,
+  subject: string = "owner",
 ): Promise<{ error: string | null; path?: string; uploadToken?: string }> {
-  if (!isDocumentKind(kind)) return { error: "Unknown document." };
+  if (!isDocumentKind(kind) || !isDocumentSubject(subject)) return { error: "Unknown document." };
   if (!(DOCUMENT_MIME_TYPES as readonly string[]).includes(mimeType)) return { error: "Sila muat naik gambar JPG, PNG atau WebP." };
   if (!Number.isFinite(size) || size <= 0 || size > DOCUMENT_MAX_BYTES) return { error: "Gambar terlalu besar. Maksimum 5 MB." };
 
@@ -422,7 +476,7 @@ export async function requestDocumentUpload(
   if ("error" in guard) return { error: guard.error };
   const { link } = guard;
 
-  const path = `${link.lead_id}/${kind}-${randomUUID()}.${EXT_FOR_MIME[mimeType]}`;
+  const path = `${link.lead_id}/${pathPrefix(kind, subject)}-${randomUUID()}.${EXT_FOR_MIME[mimeType]}`;
   const { data, error } = await createAdminClient().storage.from(DOCUMENT_BUCKET).createSignedUploadUrl(path);
   if (error || !data) {
     Sentry.captureException(error ?? new Error("createSignedUploadUrl returned no data"), { tags: { area: "lead_form", step: "document_upload_url" } });
@@ -435,16 +489,17 @@ export async function confirmDocumentUpload(
   token: string,
   kind: string,
   path: string,
+  subject: string = "owner",
 ): Promise<{ error: string | null; document?: DocumentView }> {
-  if (!isDocumentKind(kind)) return { error: "Unknown document." };
+  if (!isDocumentKind(kind) || !isDocumentSubject(subject)) return { error: "Unknown document." };
 
   const guard = await documentUploadGuard(token, `form-doc-confirm:${token}`, 30);
   if ("error" in guard) return { error: guard.error };
   const { link } = guard;
 
-  // The path must be one requestDocumentUpload could have issued for THIS lead
-  // and THIS kind: <lead_id>/<kind>-<uuid>.<ext>, nothing nested, nothing else.
-  const pattern = new RegExp(`^${link.lead_id}/${kind}-[0-9a-f-]{36}\\.(jpg|png|webp)$`);
+  // The path must be one requestDocumentUpload could have issued for THIS lead,
+  // kind and subject: <lead_id>/[covered-]<kind>-<uuid>.<ext>, nothing nested.
+  const pattern = new RegExp(`^${link.lead_id}/${pathPrefix(kind, subject)}-[0-9a-f-]{36}\\.(jpg|png|webp)$`);
   if (typeof path !== "string" || !pattern.test(path)) return { error: "That upload isn't valid. Please try again." };
 
   const admin = createAdminClient();
@@ -466,13 +521,14 @@ export async function confirmDocumentUpload(
     .from("lead_documents")
     .select("storage_path")
     .eq("lead_id", link.lead_id)
+    .eq("subject", subject)
     .eq("kind", kind)
     .maybeSingle();
 
   const uploadedAt = new Date().toISOString();
   const { error } = await admin.from("lead_documents").upsert(
-    { lead_id: link.lead_id, link_id: link.id, kind, storage_path: path, mime_type: mime, size_bytes: size, uploaded_at: uploadedAt },
-    { onConflict: "lead_id,kind" },
+    { lead_id: link.lead_id, link_id: link.id, subject, kind, storage_path: path, mime_type: mime, size_bytes: size, uploaded_at: uploadedAt },
+    { onConflict: "lead_id,subject,kind" },
   );
   if (error) {
     Sentry.captureException(error, { tags: { area: "lead_form", step: "document_row" } });
@@ -486,12 +542,12 @@ export async function confirmDocumentUpload(
 
   await admin.from("lead_form_links").update({ status: "in_progress" }).eq("id", link.id).neq("status", "completed");
 
-  const [document] = await signDocuments([{ kind, storage_path: path, uploaded_at: uploadedAt }]);
+  const [document] = await signDocuments([{ kind, subject, storage_path: path, uploaded_at: uploadedAt }]);
   return { error: null, document };
 }
 
-export async function removeDocument(token: string, kind: string): Promise<{ error: string | null }> {
-  if (!isDocumentKind(kind)) return { error: "Unknown document." };
+export async function removeDocument(token: string, kind: string, subject: string = "owner"): Promise<{ error: string | null }> {
+  if (!isDocumentKind(kind) || !isDocumentSubject(subject)) return { error: "Unknown document." };
 
   const guard = await documentUploadGuard(token, `form-doc-remove:${token}`, 30);
   if ("error" in guard) return { error: guard.error };
@@ -502,11 +558,12 @@ export async function removeDocument(token: string, kind: string): Promise<{ err
     .from("lead_documents")
     .select("storage_path")
     .eq("lead_id", link.lead_id)
+    .eq("subject", subject)
     .eq("kind", kind)
     .maybeSingle();
   if (!row) return { error: null };
 
-  const { error } = await admin.from("lead_documents").delete().eq("lead_id", link.lead_id).eq("kind", kind);
+  const { error } = await admin.from("lead_documents").delete().eq("lead_id", link.lead_id).eq("subject", subject).eq("kind", kind);
   if (error) {
     Sentry.captureException(error, { tags: { area: "lead_form", step: "document_remove" } });
     return { error: "Couldn't remove that file. Please try again." };
@@ -550,7 +607,7 @@ export type SubmitFormResult = { error: string | null; fieldErrors?: FieldErrors
  */
 export async function submitLeadForm(
   token: string,
-  input: { values: FormValues; nominees?: NomineeInput[]; signature?: string; consent?: boolean },
+  input: { values: FormValues; nominees?: NomineeInput[]; covered?: CoveredPersonInput; signature?: string; consent?: boolean },
 ): Promise<SubmitFormResult> {
   const ip = await clientIp();
   if (!(await checkRateLimit(`form-submit:${token}`, ip, 10, 60 * 60))) {
@@ -567,9 +624,14 @@ export async function submitLeadForm(
   const fieldErrors = validateFormValues(stage, values, today);
 
   let nominees: NomineeInput[] = [];
+  let covered: CoveredPersonInput = EMPTY_COVERED;
   if (stage === 2) {
     nominees = sanitizeNominees(input.nominees);
     Object.assign(fieldErrors, validateNominees(nominees, today));
+    // The person-covered block only counts when its toggle is on; otherwise
+    // whatever was typed there is ignored, not validated.
+    covered = sanitizeCovered(input.covered);
+    if (covered.enabled) Object.assign(fieldErrors, validateCoveredValues(covered.values, today));
     if (!input.consent) fieldErrors.consent = "Please tick the box to give your consent.";
     if (!input.signature || !isValidPngDataUrl(input.signature)) fieldErrors.signature = "Please sign in the box.";
   }
@@ -644,9 +706,45 @@ export async function submitLeadForm(
     }
     changes.push("Signature captured");
 
-    const uploaded = new Set((await loadLeadDocumentRows(link.lead_id)).map((d) => d.kind));
-    const docLabels = (Object.keys(DOCUMENT_INFO) as DocumentKind[]).filter((k) => uploaded.has(k)).map((k) => DOCUMENT_INFO[k].short);
-    changes.push(`Documents uploaded: ${docLabels.length > 0 ? docLabels.join(", ") : "none"}`);
+    // Person covered: saved when the toggle is on; when it is off, any earlier
+    // person covered (and their documents) is removed so the lead is not left
+    // describing someone the prospect has since said is not on the policy.
+    if (covered.enabled) {
+      const before = await loadCoveredPerson(link.lead_id);
+      const row: Record<string, string | number | boolean | null> = { lead_id: link.lead_id, updated_at: new Date().toISOString() };
+      for (const f of COVERED_FIELDS) {
+        const next = isFieldVisible(f, covered.values) ? (covered.values[f.key] ?? "") : "";
+        row[f.key] = toColumnValue(f, next);
+      }
+      const { error: coveredError } = await admin.from("lead_covered_persons").upsert(row, { onConflict: "lead_id" });
+      if (coveredError) {
+        Sentry.captureException(coveredError, { tags: { area: "lead_form", step: "covered_person" } });
+        return { error: "Couldn't save the person covered. Please try again." };
+      }
+      const label = `${covered.values.full_name ?? ""}${covered.values.relationship ? ` (${covered.values.relationship})` : ""}`;
+      const beforeLabel = before ? `${before.full_name}${before.relationship ? ` (${before.relationship})` : ""}` : "none";
+      if (label !== beforeLabel) changes.push(`Person covered: ${beforeLabel} → ${label}`);
+    } else {
+      const { data: gone } = await admin.from("lead_covered_persons").delete().eq("lead_id", link.lead_id).select("lead_id");
+      const { data: coveredDocs } = await admin.from("lead_documents").select("storage_path").eq("lead_id", link.lead_id).eq("subject", "covered");
+      if (coveredDocs && coveredDocs.length > 0) {
+        await admin.from("lead_documents").delete().eq("lead_id", link.lead_id).eq("subject", "covered");
+        await admin.storage.from(DOCUMENT_BUCKET).remove(coveredDocs.map((d) => (d as { storage_path: string }).storage_path));
+      }
+      if (gone && gone.length > 0) changes.push("Person covered: removed (policy owner is the person covered)");
+    }
+
+    const uploadedRows = await loadLeadDocumentRows(link.lead_id);
+    const labelsFor = (subject: DocumentSubject) => {
+      const have = new Set(uploadedRows.filter((d) => (d.subject ?? "owner") === subject).map((d) => d.kind));
+      return (Object.keys(DOCUMENT_INFO) as DocumentKind[]).filter((k) => have.has(k)).map((k) => DOCUMENT_INFO[k].short);
+    };
+    const ownerDocs = labelsFor("owner");
+    changes.push(`Documents uploaded: ${ownerDocs.length > 0 ? ownerDocs.join(", ") : "none"}`);
+    if (covered.enabled) {
+      const coveredDocs = labelsFor("covered");
+      changes.push(`Person covered documents uploaded: ${coveredDocs.length > 0 ? coveredDocs.join(", ") : "none"}`);
+    }
   }
 
   const stageLabel = FORM_STAGES[stage].label;

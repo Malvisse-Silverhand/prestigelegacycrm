@@ -1,7 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { DOCUMENT_INFO, DOCUMENT_KINDS, FORM_STAGES, type FormLinkSummary, type FormSnapshot } from "@/lib/lead-form-fields";
+import {
+  DOCUMENT_INFO,
+  DOCUMENT_KINDS,
+  FORM_STAGES,
+  PERSON_COVERED_BADGE,
+  POLICY_OWNER_BADGE,
+  type DocumentSubject,
+  type FormLinkSummary,
+  type FormSnapshot,
+} from "@/lib/lead-form-fields";
 import { malaysiaDateTime } from "@/lib/malaysia-date";
 import { getFormSnapshot } from "./form-link-actions";
 
@@ -96,12 +105,58 @@ function FormViewModal({ link, onClose }: { link: FormLinkSummary; onClose: () =
   );
 }
 
+function Badge({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="ml-2 inline-block rounded-full bg-gold/20 px-2 py-0.5 align-middle text-[9.5px] font-bold uppercase tracking-[0.08em] text-navy">
+      {children}
+    </span>
+  );
+}
+
+/** One person's three documents (IC front / back, bank card). */
+function DocumentGrid({ snapshot, subject }: { snapshot: FormSnapshot; subject: DocumentSubject }) {
+  return (
+    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+      {DOCUMENT_KINDS.map((kind) => {
+        const doc = snapshot.documents.find((d) => d.kind === kind && d.subject === subject);
+        return (
+          <div key={kind} className="min-w-0">
+            <div className="text-[10.5px] font-bold uppercase tracking-[0.08em] text-taupe-2">{DOCUMENT_INFO[kind].short}</div>
+            {doc ? (
+              <>
+                <a href={doc.url} target="_blank" rel="noopener noreferrer" className="mt-1.5 block">
+                  {/* A signed Storage URL, so next/image has nothing to optimise. */}
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={doc.url} alt={DOCUMENT_INFO[kind].short} className="h-28 w-full rounded-[10px] border border-sand-2 bg-white object-contain" />
+                </a>
+                <div className="mt-1 text-[11px] font-medium text-taupe" suppressHydrationWarning>
+                  Uploaded {malaysiaDateTime(doc.uploadedAt)}
+                </div>
+                <a href={doc.url} target="_blank" rel="noopener noreferrer" className="text-[11.5px] font-semibold text-green underline underline-offset-2">
+                  Open full size
+                </a>
+              </>
+            ) : (
+              <div className="mt-1.5 flex h-28 items-center justify-center rounded-[10px] border border-dashed border-sand-2 text-[11.5px] font-medium text-taupe">
+                Not uploaded
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function SnapshotBody({ snapshot }: { snapshot: FormSnapshot }) {
   return (
     <div className="flex flex-col gap-4">
       {snapshot.sections.map((section) => (
         <section key={section.title} className="rounded-[14px] border border-sand bg-white p-3.5">
-          <h3 className="text-[12.5px] font-bold text-navy">{section.title}</h3>
+          <h3 className="text-[12.5px] font-bold text-navy">
+            {section.title}
+            {section.badge && <Badge>{section.badge}</Badge>}
+          </h3>
           <dl className="mt-3 grid grid-cols-1 gap-x-5 gap-y-3 sm:grid-cols-2">
             {section.rows.map((row) => (
               <div key={row.label} className="min-w-0">
@@ -135,40 +190,45 @@ function SnapshotBody({ snapshot }: { snapshot: FormSnapshot }) {
           </section>
 
           <section className="rounded-[14px] border border-sand bg-white p-3.5">
-            <h3 className="text-[12.5px] font-bold text-navy">Documents</h3>
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {DOCUMENT_KINDS.map((kind) => {
-                const doc = snapshot.documents.find((d) => d.kind === kind);
-                return (
-                  <div key={kind} className="min-w-0">
-                    <div className="text-[10.5px] font-bold uppercase tracking-[0.08em] text-taupe-2">{DOCUMENT_INFO[kind].short}</div>
-                    {doc ? (
-                      <>
-                        <a href={doc.url} target="_blank" rel="noopener noreferrer" className="mt-1.5 block">
-                          {/* A signed Storage URL, so next/image has nothing to optimise. */}
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={doc.url} alt={DOCUMENT_INFO[kind].short} className="h-28 w-full rounded-[10px] border border-sand-2 bg-white object-contain" />
-                        </a>
-                        <div className="mt-1 text-[11px] font-medium text-taupe" suppressHydrationWarning>
-                          Uploaded {malaysiaDateTime(doc.uploadedAt)}
-                        </div>
-                        <a href={doc.url} target="_blank" rel="noopener noreferrer" className="text-[11.5px] font-semibold text-green underline underline-offset-2">
-                          Open full size
-                        </a>
-                      </>
-                    ) : (
-                      <div className="mt-1.5 flex h-28 items-center justify-center rounded-[10px] border border-dashed border-sand-2 text-[11.5px] font-medium text-taupe">
-                        Not uploaded
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            <h3 className="text-[12.5px] font-bold text-navy">
+              Documents
+              <Badge>{POLICY_OWNER_BADGE}</Badge>
+            </h3>
+            <DocumentGrid snapshot={snapshot} subject="owner" />
           </section>
 
+          {snapshot.covered && (
+            <>
+              <section className="rounded-[14px] border border-sand bg-white p-3.5">
+                <h3 className="text-[12.5px] font-bold text-navy">
+                  Person covered
+                  <Badge>{PERSON_COVERED_BADGE}</Badge>
+                </h3>
+                <dl className="mt-3 grid grid-cols-1 gap-x-5 gap-y-3 sm:grid-cols-2">
+                  {snapshot.covered.rows.map((row) => (
+                    <div key={row.label} className="min-w-0">
+                      <dt className="text-[10.5px] font-bold uppercase tracking-[0.08em] text-taupe-2">{row.label}</dt>
+                      <dd className={`mt-0.5 text-[13px] font-semibold break-words whitespace-pre-line ${row.filled ? "text-navy" : "text-taupe"}`}>{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+
+              <section className="rounded-[14px] border border-sand bg-white p-3.5">
+                <h3 className="text-[12.5px] font-bold text-navy">
+                  Documents
+                  <Badge>{PERSON_COVERED_BADGE}</Badge>
+                </h3>
+                <DocumentGrid snapshot={snapshot} subject="covered" />
+              </section>
+            </>
+          )}
+
           <section className="rounded-[14px] border border-sand bg-white p-3.5">
-            <h3 className="text-[12.5px] font-bold text-navy">Signature</h3>
+            <h3 className="text-[12.5px] font-bold text-navy">
+              Signature
+              <Badge>{POLICY_OWNER_BADGE}</Badge>
+            </h3>
             {snapshot.signature ? (
               <div className="mt-3 rounded-[11px] border border-sand-2 bg-white p-2">
                 {/* A data URL, so next/image has nothing to optimise. */}
