@@ -129,10 +129,9 @@ export async function saveCase(input: CaseInput) {
   // either cannot be grouped with that client's other certificates and
   // cannot be logged into at all, so it is refused here rather than
   // discovered months later by a client who cannot get in.
-  const idNo = input.idNo?.trim() ?? "";
-  if (!idNo) {
-    return { error: "An NRIC / ID number is required -- the client portal identifies a client by it.", caseId: null };
-  }
+  // The check itself moved below the lead lookup: the lead's own NRIC counts,
+  // so a client whose NRIC is already on file is never asked for it again.
+  const typedIdNo = input.idNo?.trim() ?? "";
 
   const supabase = await createClient();
 
@@ -141,10 +140,18 @@ export async function saveCase(input: CaseInput) {
   // and a Server Action can be called without it.
   const { data: lead } = await supabase
     .from("leads")
-    .select("id, pipeline_stage, email")
+    .select("id, pipeline_stage, email, id_no")
     .eq("id", input.leadId)
     .maybeSingle();
   if (!lead) return { error: "That lead could not be found.", caseId: null };
+
+  // Typed value wins (the form prefills it from the lead, so an unchanged box
+  // is the lead's NRIC anyway); an empty box falls back to what the lead has.
+  const leadIdNo = (lead.id_no ?? "").trim();
+  const idNo = typedIdNo || leadIdNo;
+  if (!idNo) {
+    return { error: "An NRIC / ID number is required -- the client portal identifies a client by it.", caseId: null };
+  }
   // Submission and later, plus every earlier stage up to Appointment, may
   // have a case filed against them -- filing from an earlier stage moves the
   // lead to Submission below. Closed Lost is the only stage excluded from
@@ -186,6 +193,19 @@ export async function saveCase(input: CaseInput) {
     }
   }
 
+  // A lead with no NRIC gets the one typed here, so the next case for this
+  // client is prefilled. A lead that already has one is left alone -- a
+  // different NRIC on a single case must not silently rewrite the client.
+  if (typedIdNo && !leadIdNo) {
+    const { error: leadIdNoError } = await supabase
+      .from("leads")
+      .update({ id_no: typedIdNo })
+      .eq("id", input.leadId);
+    if (leadIdNoError) {
+      return { error: "Couldn't save the client's NRIC against the lead.", caseId: null };
+    }
+  }
+
   const row = {
     lead_id: input.leadId,
     plan_name: input.planName.trim(),
@@ -197,7 +217,7 @@ export async function saveCase(input: CaseInput) {
     sum_covered: input.sumCovered,
     proposer_name: input.proposerName?.trim() || null,
     person_covered_name: input.personCoveredName?.trim() || null,
-    id_no: input.idNo?.trim() || null,
+    id_no: idNo,
     gender: input.gender || null,
     date_of_birth: input.dateOfBirth || null,
     religion: input.religion?.trim() || null,

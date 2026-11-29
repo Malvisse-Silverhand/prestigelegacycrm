@@ -1029,6 +1029,13 @@
       saveBtn.hidden=false; saveBtn.disabled=false; saveBtn.classList.remove('is-saved');
       saveBtn.textContent=t('ctaSave');
       $('qqhWa').closest('.qqh-cta-row').classList.add('has-save');
+      /* CRM layout: the contribution figures sit at the bottom -- benefits,
+         savings and notes first, then the price card, then the action buttons
+         directly beneath it. Same figures, layout only. Moving the node (not
+         copying it) keeps the id'd tiers/flag the renderers write into; it is
+         idempotent across re-quotes. The public embed keeps price-first. */
+      var heroCard=document.querySelector('#qqhResult .qqh-hero'), ctaCard=document.querySelector('#qqhResult .qqh-cta');
+      if(heroCard&&ctaCard&&heroCard.nextElementSibling!==ctaCard) ctaCard.parentNode.insertBefore(heroCard,ctaCard);
     }
 
     if(!S.unlocked) $('qqhLockedWrap').classList.add('is-locked');

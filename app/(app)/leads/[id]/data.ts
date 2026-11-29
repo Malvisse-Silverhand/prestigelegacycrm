@@ -36,6 +36,8 @@ export type LeadDetail = {
   race: string | null;
   religion: string | null;
   city: string | null;
+  employment_sector: string | null;
+  employment_sector_other: string | null;
   employer_name: string | null;
   employer_address: string | null;
   income_range: string | null;
@@ -110,7 +112,7 @@ export async function getLeadDetail(id: string) {
     supabase
       .from("leads")
       .select(
-        "id, lead_no, full_name, phone, email, address, state, postcode, agent_remark, date_of_birth, occupation, occupation_class, gender, is_smoker, lead_source, interest, budget_indicated, best_time_to_reach, status, pipeline_stage, agent_id, created_at, closed_on, parent_lead_id, relationship, marital_status, id_no, nationality, race, religion, city, employer_name, employer_address, income_range, height_cm, weight_kg, has_medical_condition, medical_condition_details, correspondence_same, correspondence_address, correspondence_city, correspondence_postcode, correspondence_state, bank_name, bank_account_no, payment_frequency, payment_method, profiles!leads_agent_id_fkey(full_name, units!profiles_unit_id_fkey(name))",
+        "id, lead_no, full_name, phone, email, address, state, postcode, agent_remark, date_of_birth, occupation, occupation_class, gender, is_smoker, lead_source, interest, budget_indicated, best_time_to_reach, status, pipeline_stage, agent_id, created_at, closed_on, parent_lead_id, relationship, marital_status, id_no, nationality, race, religion, city, employer_name, employer_address, income_range, height_cm, weight_kg, has_medical_condition, medical_condition_details, employment_sector, employment_sector_other, correspondence_same, correspondence_address, correspondence_city, correspondence_postcode, correspondence_state, bank_name, bank_account_no, payment_frequency, payment_method, profiles!leads_agent_id_fkey(full_name, units!profiles_unit_id_fkey(name))",
       )
       .eq("id", id)
       .single<LeadDetail>(),

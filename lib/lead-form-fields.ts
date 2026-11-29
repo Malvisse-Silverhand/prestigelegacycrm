@@ -8,6 +8,7 @@
 // converted to the column's type on the server: "true"/"false" for booleans,
 // "" for unknown. A field's `key` IS the leads column it writes to.
 import { MALAYSIAN_STATES } from "@/lib/lead-constants";
+import { EMPLOYMENT_SECTORS, SECTOR_OTHERS } from "@/lib/employment-sectors";
 
 export type FormStage = 1 | 2;
 
@@ -22,7 +23,8 @@ export const FORM_STAGES: Record<FormStage, { label: string; description: string
   },
 };
 
-export type FormFieldType = "text" | "email" | "tel" | "date" | "number" | "textarea" | "select" | "radio";
+/** `combobox` is a `select` you can search; its value must still be one of `options`. */
+export type FormFieldType = "text" | "email" | "tel" | "date" | "number" | "textarea" | "select" | "radio" | "combobox";
 
 export type FormFieldOption = { value: string; label: string };
 
@@ -155,6 +157,26 @@ const STAGE2_EXTRA_FIELDS: FormField[] = [
     showIf: { key: "has_medical_condition", equals: "true" },
   },
   // Employment
+  {
+    key: "employment_sector",
+    label: "Employment sector",
+    type: "combobox",
+    section: "Employment",
+    required: true,
+    options: opts(EMPLOYMENT_SECTORS),
+    placeholder: "Search your sector…",
+    hint: "Type to search. Choose Others if yours is not listed.",
+  },
+  {
+    key: "employment_sector_other",
+    label: "Sector name",
+    type: "text",
+    section: "Employment",
+    required: true,
+    maxLength: 80,
+    placeholder: "e.g. Fisheries",
+    showIf: { key: "employment_sector", equals: SECTOR_OTHERS },
+  },
   { key: "employer_name", label: "Company name", type: "text", section: "Employment", required: true, maxLength: 120, hint: "Enter 'Tidak Bekerja' if not working." },
   { key: "employer_address", label: "Work location", type: "textarea", section: "Employment", maxLength: 300 },
   { key: "income_range", label: "Monthly income", type: "select", section: "Employment", required: true, options: opts(INCOME_RANGES) },
@@ -227,7 +249,76 @@ export function isFieldVisible(field: FormField, values: FormValues): boolean {
   return (values[field.showIf.key] ?? "") === field.showIf.equals;
 }
 
+// ---- Policy owner vs person covered (Stage 2) -------------------------------------
+//
+// The form's own answers (personal details, documents, signature) belong to the
+// POLICY OWNER -- the person filling it in and paying. Usually that is also the
+// person covered. When it is not (a mother buys a policy for her child), the
+// prospect turns on a toggle and a second block appears for the person covered:
+// their details and the same three documents, but no signature -- the policy
+// owner signs for the application.
+
+export const POLICY_OWNER_BADGE = "Policy Owner";
+export const PERSON_COVERED_BADGE = "Person covered";
+
+/** Section titles that carry a "Policy Owner" tag on Stage 2 screens. */
+export const POLICY_OWNER_SECTIONS: readonly string[] = ["Personal details"];
+
+export const COVERED_TOGGLE_LABEL = "Policy owner is not the person covered";
+export const COVERED_TOGGLE_TOOLTIP =
+  "Turn this on only if the policy owner is not the person covered. Example: a mother is the policy owner and her child is the person covered.";
+
+const COVERED_SECTION = "Person covered";
+
+/** Stored on lead_covered_persons; `key` is the column. */
+export const COVERED_FIELDS: FormField[] = [
+  { key: "full_name", label: "Full name (as per NRIC)", type: "text", section: COVERED_SECTION, required: true, maxLength: 120 },
+  { key: "relationship", label: "Relationship to policy owner", type: "select", section: COVERED_SECTION, required: true, options: opts(NOMINEE_RELATIONSHIPS), hint: "e.g. choose Child if the person covered is the policy owner's child." },
+  { key: "id_no", label: "NRIC number", type: "text", section: COVERED_SECTION, required: true, maxLength: 20, placeholder: "e.g. 900101-14-5678" },
+  { key: "date_of_birth", label: "Date of birth", type: "date", section: COVERED_SECTION, required: true },
+  {
+    key: "gender",
+    label: "Gender",
+    type: "radio",
+    section: COVERED_SECTION,
+    required: true,
+    options: [
+      { value: "male", label: "Male" },
+      { value: "female", label: "Female" },
+    ],
+  },
+  { key: "is_smoker", label: "Do they smoke?", type: "radio", section: COVERED_SECTION, required: true, boolean: true, options: YES_NO },
+  { key: "nationality", label: "Nationality", type: "text", section: COVERED_SECTION, required: true, maxLength: 60, placeholder: "e.g. Malaysian" },
+  { key: "height_cm", label: "Height (cm)", type: "number", section: COVERED_SECTION, required: true, min: 20, max: 250 },
+  { key: "weight_kg", label: "Weight (kg)", type: "number", section: COVERED_SECTION, required: true, min: 2, max: 250 },
+  { key: "has_medical_condition", label: "Do they have any existing medical condition?", type: "radio", section: COVERED_SECTION, required: true, boolean: true, options: YES_NO },
+  {
+    key: "medical_condition_details",
+    label: "Please describe the condition",
+    type: "textarea",
+    section: COVERED_SECTION,
+    required: true,
+    maxLength: 500,
+    showIf: { key: "has_medical_condition", equals: "true" },
+  },
+];
+
+export const COVERED_FIELD_KEYS: string[] = COVERED_FIELDS.map((f) => f.key);
+
+/** The toggle's state plus the block's answers, as drafted / submitted. */
+export type CoveredPersonInput = { enabled: boolean; values: FormValues };
+
+export const EMPTY_COVERED: CoveredPersonInput = { enabled: false, values: {} };
+
 // ---- Documents (Stage 2) -------------------------------------------------------
+
+export type DocumentSubject = "owner" | "covered";
+
+export const DOCUMENT_SUBJECTS: DocumentSubject[] = ["owner", "covered"];
+
+export function isDocumentSubject(value: unknown): value is DocumentSubject {
+  return value === "owner" || value === "covered";
+}
 
 export type DocumentKind = "ic_front" | "ic_back" | "bank_card";
 
@@ -249,6 +340,8 @@ export function isDocumentKind(value: unknown): value is DocumentKind {
 /** A stored document, with a short-lived signed URL to display it. */
 export type DocumentView = {
   kind: DocumentKind;
+  /** Whose document: the policy owner's, or the person covered's. */
+  subject: DocumentSubject;
   /** Signed URL, valid for about an hour. Never persisted. */
   url: string;
   uploadedAt: string;
@@ -299,8 +392,18 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
  * accepted from the form at all.
  */
 export function validateFormValues(stage: FormStage, values: FormValues, today: string): FieldErrors {
+  return validateFields(getFormFields(stage), values, today);
+}
+
+/** The person-covered block, when its toggle is on. Errors are keyed `covered.<field>`. */
+export function validateCoveredValues(values: FormValues, today: string): FieldErrors {
+  const errors = validateFields(COVERED_FIELDS, values, today);
+  return Object.fromEntries(Object.entries(errors).map(([k, v]) => [`covered.${k}`, v]));
+}
+
+function validateFields(fields: FormField[], values: FormValues, today: string): FieldErrors {
   const errors: FieldErrors = {};
-  for (const f of getFormFields(stage)) {
+  for (const f of fields) {
     if (f.readOnly || !isFieldVisible(f, values)) continue;
     const v = (values[f.key] ?? "").trim();
 
@@ -451,6 +554,8 @@ export type PublicFormData = {
   resumed: boolean;
   /** Stage 2 only. Documents already uploaded, with signed preview URLs. */
   documents: DocumentView[];
+  /** Stage 2 only. Toggle state and answers for the person covered (draft, else saved). */
+  covered: CoveredPersonInput;
 };
 
 /**
@@ -467,10 +572,13 @@ export type FormSnapshot = {
   /** When the prospect last saved (draft) -- null once submitted. */
   savedAt: string | null;
   submittedAt: string | null;
-  sections: { title: string; rows: { label: string; value: string; filled: boolean }[] }[];
+  /** `badge` marks whose answers a section holds (Stage 2: "Policy Owner"). */
+  sections: { title: string; badge?: string; rows: { label: string; value: string; filled: boolean }[] }[];
   /** Stage 2 only. */
   nominees: { name: string; id_no: string; relationship: string; phone: string; share_percent: string; date_of_birth: string }[];
   documents: DocumentView[];
+  /** Stage 2 only. Present when the policy owner is not the person covered. */
+  covered: { rows: { label: string; value: string; filled: boolean }[] } | null;
   signature: LeadSignatureView | null;
 };
 

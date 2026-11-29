@@ -1,5 +1,10 @@
 "use client";
 
+import { useState } from "react";
+import { BmiGauge } from "@/components/bmi-gauge";
+import { SearchableSelect } from "@/components/searchable-select";
+import { computeBmi } from "@/lib/bmi";
+import { SECTOR_OTHERS } from "@/lib/employment-sectors";
 import { getFormFields, type FormField } from "@/lib/lead-form-fields";
 
 // The application fields the lead form links collect, editable by the agent
@@ -13,6 +18,8 @@ export const EXTRA_FIELD_KEYS = [
   "race",
   "religion",
   "city",
+  "employment_sector",
+  "employment_sector_other",
   "employer_name",
   "employer_address",
   "income_range",
@@ -45,6 +52,8 @@ const LABEL_OVERRIDE: Partial<Record<ExtraKey, string>> = {
   correspondence_state: "Correspondence state",
   employer_name: "Company name",
   income_range: "Monthly income",
+  employment_sector: "Employment sector",
+  employment_sector_other: "Sector name",
 };
 
 const CLS =
@@ -61,6 +70,13 @@ export function LeadExtraFields({ defaults }: { defaults: LeadExtraDefaults }) {
   const byKey = new Map<string, FormField>(getFormFields(2).map((f) => [f.key, f]));
   const fields = EXTRA_FIELD_KEYS.map((k) => byKey.get(k)).filter((f): f is FormField => !!f);
 
+  // Live state for the few fields other things depend on: the sector decides
+  // whether the "Sector name" box exists, and height/weight feed the BMI.
+  const [sector, setSector] = useState(str(defaults.employment_sector));
+  const [height, setHeight] = useState(str(defaults.height_cm));
+  const [weight, setWeight] = useState(str(defaults.weight_kg));
+  const bmi = computeBmi(height, weight);
+
   return (
     <details className="rounded-[12px] border border-sand-2 bg-cream px-3.5 py-3">
       <summary className="cursor-pointer text-[12.5px] font-bold text-navy">Application details (identity, employment, health, payment)</summary>
@@ -74,10 +90,35 @@ export function LeadExtraFields({ defaults }: { defaults: LeadExtraDefaults }) {
           const value = str(defaults[key]);
           const isBool = BOOLEAN_KEYS.has(key);
           const wide = f.type === "textarea";
+
+          // Only meaningful for "Others"; unrendered inputs aren't submitted,
+          // which clears the stored name when the sector changes.
+          if (key === "employment_sector_other" && sector !== SECTOR_OTHERS) return null;
+
+          const controlled =
+            key === "height_cm"
+              ? { value: height, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setHeight(e.target.value) }
+              : key === "weight_kg"
+                ? { value: weight, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setWeight(e.target.value) }
+                : { defaultValue: value };
+
           return (
-            <label key={key} className={`block ${wide ? "sm:col-span-2" : ""}`}>
+            <div key={key} className={`contents`}>
+            <label className={`block ${wide ? "sm:col-span-2" : ""}`}>
               <span className={LBL}>{label}</span>
-              {isBool || f.type === "select" || f.type === "radio" ? (
+              {key === "employment_sector" ? (
+                <div className="mt-1.5">
+                  <SearchableSelect
+                    name={key}
+                    value={sector}
+                    onChange={setSector}
+                    options={(f.options ?? []).map((o) => o.value)}
+                    fallback={SECTOR_OTHERS}
+                    placeholder="Search sector…"
+                    className="w-full rounded-[10px] border border-sand-2 bg-white px-3 py-2.5 pr-9 text-[13px] font-medium text-navy outline-none focus:border-gold"
+                  />
+                </div>
+              ) : isBool || f.type === "select" || f.type === "radio" ? (
                 <select name={key} defaultValue={value} className={CLS}>
                   <option value="">{isBool ? "Unknown" : "Choose…"}</option>
                   {isBool ? (
@@ -102,7 +143,7 @@ export function LeadExtraFields({ defaults }: { defaults: LeadExtraDefaults }) {
                 <input
                   name={key}
                   type={f.type === "number" ? "number" : "text"}
-                  defaultValue={value}
+                  {...controlled}
                   maxLength={f.maxLength}
                   min={f.min}
                   max={f.max}
@@ -112,6 +153,13 @@ export function LeadExtraFields({ defaults }: { defaults: LeadExtraDefaults }) {
                 />
               )}
             </label>
+            {/* Internal only: this editor is CRM-side, the prospect form never shows BMI. */}
+            {key === "weight_kg" && (
+              <div className="rounded-[10px] border border-sand-2 bg-white px-3.5 py-3 sm:col-span-2">
+                <BmiGauge bmi={bmi} />
+              </div>
+            )}
+            </div>
           );
         })}
       </div>

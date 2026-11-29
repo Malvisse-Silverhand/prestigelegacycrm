@@ -3,7 +3,7 @@
 import { useId, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { resizeDocument } from "@/lib/image-resize";
-import { DOCUMENT_INFO, DOCUMENT_MAX_BYTES, type DocumentKind, type DocumentView } from "@/lib/lead-form-fields";
+import { DOCUMENT_INFO, DOCUMENT_MAX_BYTES, type DocumentKind, type DocumentSubject, type DocumentView } from "@/lib/lead-form-fields";
 import { confirmUpload, removeUpload, requestUpload } from "./actions";
 
 const BUCKET = "lead-documents";
@@ -76,10 +76,13 @@ export function DocumentUpload({
   token,
   kind,
   initial,
+  subject = "owner",
 }: {
   token: string;
   kind: DocumentKind;
   initial: DocumentView | null;
+  /** Whose document this is: the policy owner's (default) or the person covered's. */
+  subject?: DocumentSubject;
 }) {
   const uid = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -100,13 +103,13 @@ export function DocumentUpload({
       const blob = await resizeDocument(file, DOCUMENT_MAX_BYTES);
 
       setBusy("uploading");
-      const target = await requestUpload(token, kind, blob.type, blob.size);
+      const target = await requestUpload(token, kind, blob.type, blob.size, subject);
       if (target.error || !target.path || !target.uploadToken) throw new Error(target.error ?? "Couldn't start the upload.");
 
       const { error: putError } = await createClient().storage.from(BUCKET).uploadToSignedUrl(target.path, target.uploadToken, blob, { contentType: blob.type });
       if (putError) throw new Error("Muat naik gagal. Semak sambungan internet anda dan cuba lagi. / Upload failed. Check your connection and try again.");
 
-      const saved = await confirmUpload(token, kind, target.path);
+      const saved = await confirmUpload(token, kind, target.path, subject);
       if (saved.error || !saved.document) throw new Error(saved.error ?? "Couldn't save your upload.");
       setDoc(saved.document);
     } catch (err) {
@@ -120,7 +123,7 @@ export function DocumentUpload({
     setError(null);
     setBusy("removing");
     try {
-      const result = await removeUpload(token, kind);
+      const result = await removeUpload(token, kind, subject);
       if (result.error) setError(result.error);
       else setDoc(null);
     } catch {

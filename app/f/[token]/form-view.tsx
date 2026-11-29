@@ -2,21 +2,31 @@
 
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import {
+  COVERED_FIELDS,
+  COVERED_TOGGLE_LABEL,
+  COVERED_TOGGLE_TOOLTIP,
   DOCUMENT_KINDS,
   EMPTY_NOMINEE,
   FORM_STAGES,
   MAX_NOMINEES,
   NOMINEE_RELATIONSHIPS,
+  PERSON_COVERED_BADGE,
+  POLICY_OWNER_BADGE,
+  POLICY_OWNER_SECTIONS,
   getFormSections,
   isFieldVisible,
+  validateCoveredValues,
   validateFormValues,
   validateNominees,
+  type CoveredPersonInput,
   type FieldErrors,
   type FormField,
   type FormValues,
   type NomineeInput,
   type PublicFormData,
 } from "@/lib/lead-form-fields";
+import { SearchableSelect } from "@/components/searchable-select";
+import { SECTOR_OTHERS } from "@/lib/employment-sectors";
 import { saveDraft, submitForm } from "./actions";
 import { DocumentUpload } from "./document-upload";
 import { CHECK_ICON, FormCardPage, FormHeader, FormIcon } from "./form-header";
@@ -42,6 +52,40 @@ function Required() {
   );
 }
 
+/** Says whose answers a block holds: the policy owner's or the person covered's. */
+function Tag({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="ml-2 inline-block rounded-full bg-gold/20 px-2 py-0.5 align-middle text-[10px] font-bold uppercase tracking-[0.08em] text-navy">
+      {children}
+    </span>
+  );
+}
+
+/**
+ * A small "i" that opens its explanation on hover, keyboard focus or tap. The
+ * bubble itself is rendered by the caller as ordinary content under the row
+ * (see `tipOpen`), so it can never run off the edge of a phone screen.
+ */
+function InfoButton({ label, open, describes, onChange }: { label: string; open: boolean; describes: string; onChange: (open: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-expanded={open}
+      aria-describedby={open ? describes : undefined}
+      onClick={() => onChange(!open)}
+      onMouseEnter={() => onChange(true)}
+      onMouseLeave={() => onChange(false)}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onChange(false);
+      }}
+      className={`flex h-5 w-5 flex-none items-center justify-center rounded-full border border-sand-2 bg-white text-[11px] font-bold leading-none text-taupe-2 ${BTN_FOCUS}`}
+    >
+      i
+    </button>
+  );
+}
+
 function FieldError({ id, message }: { id: string; message?: string }) {
   if (!message) return null;
   return (
@@ -58,14 +102,17 @@ function FieldControl({
   error,
   today,
   onChange,
+  prefix = "",
 }: {
   field: FormField;
   value: string;
   error?: string;
   today: string;
   onChange: (value: string) => void;
+  /** Keeps ids and radio groups apart when the same field keys appear twice (policy owner / person covered). */
+  prefix?: string;
 }) {
-  const id = `f-${field.key}`;
+  const id = `f-${prefix}${field.key}`;
   const errId = `${id}-err`;
   const hintId = `${id}-hint`;
   const describedBy = [field.hint ? hintId : null, error ? errId : null].filter(Boolean).join(" ") || undefined;
@@ -91,7 +138,7 @@ function FieldControl({
                 <input
                   type="radio"
                   id={o.value === field.options?.[0].value ? id : undefined}
-                  name={field.key}
+                  name={`${prefix}${field.key}`}
                   value={o.value}
                   checked={checked}
                   onChange={() => onChange(o.value)}
@@ -110,7 +157,7 @@ function FieldControl({
 
   const common = {
     id,
-    name: field.key,
+    name: `${prefix}${field.key}`,
     value,
     required: field.required && !field.readOnly,
     readOnly: field.readOnly,
@@ -128,6 +175,18 @@ function FieldControl({
       </label>
       {field.type === "textarea" ? (
         <textarea {...common} rows={3} maxLength={field.maxLength} placeholder={field.placeholder} className={`${INPUT} ${borderFor(invalid)} py-2.5`} />
+      ) : field.type === "combobox" ? (
+        <SearchableSelect
+          id={id}
+          value={value}
+          onChange={onChange}
+          options={(field.options ?? []).map((o) => o.value)}
+          fallback={SECTOR_OTHERS}
+          placeholder={field.placeholder}
+          invalid={invalid}
+          describedBy={describedBy}
+          className={`${INPUT} ${borderFor(invalid)} h-11 pr-9`}
+        />
       ) : field.type === "select" ? (
         <select {...common} className={`${INPUT} ${borderFor(invalid)} h-11`}>
           <option value="">Select…</option>
@@ -147,7 +206,7 @@ function FieldControl({
           max={field.type === "date" ? today : field.max}
           min={field.min}
           inputMode={field.key.includes("postcode") ? "numeric" : field.type === "number" ? "decimal" : undefined}
-          autoComplete={AUTOCOMPLETE[field.key]}
+          autoComplete={prefix ? "off" : AUTOCOMPLETE[field.key]}
           className={`${INPUT} ${borderFor(invalid)} h-11`}
         />
       )}
@@ -260,6 +319,7 @@ function focusIdFor(key: string): string {
   if (key === "consent" || key === "signature" || key === "nominees") return key === "nominees" ? "nominees-section" : `f-${key}`;
   const nominee = /^nominees\.(\d+)\.(.+)$/.exec(key);
   if (nominee) return `n-${nominee[1]}-${nominee[2]}`;
+  if (key.startsWith("covered.")) return `f-covered-${key.slice("covered.".length)}`;
   return `f-${key}`;
 }
 
@@ -273,6 +333,10 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
   const [nominees, setNominees] = useState<NomineeInput[]>(
     stage === 2 ? (form.nominees.length > 0 ? form.nominees : [{ ...EMPTY_NOMINEE, share_percent: "100" }]) : [],
   );
+  // Off by default: the policy owner is the person covered. On, a second block
+  // (details + the same documents, no signature) describes the person covered.
+  const [covered, setCovered] = useState<CoveredPersonInput>(form.covered);
+  const [tipOpen, setTipOpen] = useState(false);
   const [signature, setSignature] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -291,6 +355,19 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
   function setValue(key: string, value: string) {
     setValues((v) => ({ ...v, [key]: value }));
     setErrors((e) => (e[key] ? omit(e, key) : e));
+    setDirty(true);
+  }
+
+  function setCoveredEnabled(enabled: boolean) {
+    setCovered((c) => ({ ...c, enabled }));
+    // Turning it off hides the block, so its errors no longer apply.
+    if (!enabled) setErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !k.startsWith("covered."))));
+    setDirty(true);
+  }
+
+  function setCoveredValue(key: string, value: string) {
+    setCovered((c) => ({ ...c, values: { ...c.values, [key]: value } }));
+    setErrors((e) => (e[`covered.${key}`] ? omit(e, `covered.${key}`) : e));
     setDirty(true);
   }
 
@@ -319,7 +396,11 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
     if (savingRef.current) return;
     savingRef.current = true;
     setSave({ kind: "saving" });
-    const result = await saveDraft(token, { values: editableValues(), nominees: stage === 2 ? nominees : undefined });
+    const result = await saveDraft(token, {
+      values: editableValues(),
+      nominees: stage === 2 ? nominees : undefined,
+      covered: stage === 2 ? covered : undefined,
+    });
     savingRef.current = false;
     if (result.error) setSave({ kind: "error", message: result.error });
     else setSave({ kind: "saved", at: (result.savedAt ? new Date(result.savedAt) : new Date()).toLocaleTimeString("en-MY", { hour: "numeric", minute: "2-digit" }) });
@@ -341,7 +422,7 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
     return () => clearTimeout(timer);
     // persist closes over the latest values/nominees, which are in the deps.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, values, nominees, done]);
+  }, [dirty, values, nominees, covered, done]);
 
   function saveNow() {
     setDirty(false);
@@ -355,6 +436,7 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
     const found: FieldErrors = { ...validateFormValues(stage, values, today) };
     if (stage === 2) {
       Object.assign(found, validateNominees(nominees, today));
+      if (covered.enabled) Object.assign(found, validateCoveredValues(covered.values, today));
       if (!signature) found.signature = "Please sign in the box.";
       if (!consent) found.consent = "Please tick the box to confirm you agree.";
     }
@@ -364,6 +446,7 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
       const result = await submitForm(token, {
         values: editableValues(),
         nominees: stage === 2 ? nominees : undefined,
+        covered: stage === 2 ? covered : undefined,
         signature: stage === 2 ? (signature ?? undefined) : undefined,
         consent: stage === 2 ? consent : undefined,
       });
@@ -452,6 +535,7 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
               <section key={section.title} aria-labelledby={`${uid}-${section.title}`} className="rounded-[20px] border border-sand bg-white p-5 shadow-card">
                 <h2 id={`${uid}-${section.title}`} className="text-[14px] font-bold tracking-[-0.01em] text-navy">
                   {section.title}
+                  {stage === 2 && POLICY_OWNER_SECTIONS.includes(section.title) && <Tag>{POLICY_OWNER_BADGE}</Tag>}
                 </h2>
                 <div className="mt-4 flex flex-col gap-4">
                   {visible.map((field) => (
@@ -515,20 +599,107 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
               <section aria-labelledby={`${uid}-docs`} className="rounded-[20px] border border-sand bg-white p-5 shadow-card">
                 <h2 id={`${uid}-docs`} className="text-[14px] font-bold tracking-[-0.01em] text-navy">
                   Pengesahan
+                  <Tag>{POLICY_OWNER_BADGE}</Tag>
                 </h2>
                 <p className="mt-1 text-[11.5px] font-medium leading-relaxed text-taupe">
                   Muat naik gambar IC dan kad bank anda. Setiap gambar disimpan sebaik sahaja dimuat naik.
                 </p>
                 <div className="mt-4 flex flex-col gap-4">
                   {DOCUMENT_KINDS.map((kind) => (
-                    <DocumentUpload key={kind} token={token} kind={kind} initial={form.documents.find((d) => d.kind === kind) ?? null} />
+                    <DocumentUpload
+                      key={kind}
+                      token={token}
+                      kind={kind}
+                      subject="owner"
+                      initial={form.documents.find((d) => d.kind === kind && d.subject === "owner") ?? null}
+                    />
                   ))}
                 </div>
               </section>
 
+              <section aria-labelledby={`${uid}-covered-toggle`} className="rounded-[20px] border border-sand bg-white p-5 shadow-card">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h2 id={`${uid}-covered-toggle`} className="text-[13px] font-bold leading-snug tracking-[-0.01em] text-navy">
+                      {COVERED_TOGGLE_LABEL}
+                    </h2>
+                    <InfoButton label="What does this switch do?" open={tipOpen} describes={`${uid}-covered-tip`} onChange={setTipOpen} />
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={covered.enabled}
+                    aria-labelledby={`${uid}-covered-toggle`}
+                    onClick={() => setCoveredEnabled(!covered.enabled)}
+                    className={`press relative h-7 w-12 flex-none rounded-full transition-colors ${covered.enabled ? "bg-brand" : "bg-sand-2"} ${BTN_FOCUS}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${covered.enabled ? "left-[22px]" : "left-0.5"}`}
+                    />
+                  </button>
+                </div>
+                {tipOpen && (
+                  <p id={`${uid}-covered-tip`} role="tooltip" className="mt-3 rounded-[10px] bg-navy px-3.5 py-2.5 text-[11.5px] font-medium leading-relaxed text-white">
+                    {COVERED_TOGGLE_TOOLTIP}
+                  </p>
+                )}
+                <p className="mt-2 text-[11.5px] font-medium leading-relaxed text-taupe" aria-live="polite">
+                  {covered.enabled
+                    ? "Policy owner ≠ Person covered. Fill in the person covered below; you sign once, as the policy owner."
+                    : "Policy owner = Person covered (default)."}
+                </p>
+              </section>
+
+              {covered.enabled && (
+                <>
+                  <section id="covered-section" tabIndex={-1} aria-labelledby={`${uid}-covered`} className="rounded-[20px] border border-sand bg-white p-5 shadow-card outline-none">
+                    <h2 id={`${uid}-covered`} className="text-[14px] font-bold tracking-[-0.01em] text-navy">
+                      Person covered
+                      <Tag>{PERSON_COVERED_BADGE}</Tag>
+                    </h2>
+                    <div className="mt-4 flex flex-col gap-4">
+                      {COVERED_FIELDS.filter((f) => isFieldVisible(f, covered.values)).map((field) => (
+                        <FieldControl
+                          key={field.key}
+                          field={field}
+                          prefix="covered-"
+                          value={covered.values[field.key] ?? ""}
+                          error={errors[`covered.${field.key}`]}
+                          today={today}
+                          onChange={(v) => setCoveredValue(field.key, v)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+
+                  <section aria-labelledby={`${uid}-covered-docs`} className="rounded-[20px] border border-sand bg-white p-5 shadow-card">
+                    <h2 id={`${uid}-covered-docs`} className="text-[14px] font-bold tracking-[-0.01em] text-navy">
+                      Pengesahan
+                      <Tag>{PERSON_COVERED_BADGE}</Tag>
+                    </h2>
+                    <p className="mt-1 text-[11.5px] font-medium leading-relaxed text-taupe">
+                      Muat naik gambar IC dan kad bank bagi orang yang dilindungi. Tiada tandatangan diperlukan daripada mereka.
+                    </p>
+                    <div className="mt-4 flex flex-col gap-4">
+                      {DOCUMENT_KINDS.map((kind) => (
+                        <DocumentUpload
+                          key={`covered-${kind}`}
+                          token={token}
+                          kind={kind}
+                          subject="covered"
+                          initial={form.documents.find((d) => d.kind === kind && d.subject === "covered") ?? null}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                </>
+              )}
+
               <section aria-labelledby={`${uid}-sign`} className="rounded-[20px] border border-sand bg-white p-5 shadow-card">
                 <h2 id={`${uid}-sign`} className="text-[14px] font-bold tracking-[-0.01em] text-navy">
                   Signature
+                  <Tag>{POLICY_OWNER_BADGE}</Tag>
                   <Required />
                 </h2>
                 <p className="mt-1 mb-3 text-[11.5px] font-medium leading-relaxed text-taupe">Sign with your finger or mouse.</p>

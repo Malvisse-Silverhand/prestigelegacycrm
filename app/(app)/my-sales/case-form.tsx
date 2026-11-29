@@ -29,6 +29,9 @@ export type CaseFormLead = {
   id: string;
   fullName: string;
   email?: string | null;
+  /** The NRIC already on the lead. When present the case uses it as-is and the
+   *  agent is not asked to type it again. */
+  idNo?: string | null;
   dateOfBirth?: string | null;
   gender?: string | null;
   isSmoker?: boolean | null;
@@ -191,7 +194,10 @@ export function CaseForm({
   // Prefilled from the lead: the same person, already typed once.
   const [proposerName, setProposerName] = useState(existing?.proposerName ?? lead.fullName);
   const [personCovered, setPersonCovered] = useState(existing?.personCoveredName ?? lead.fullName);
-  const [idNo, setIdNo] = useState(existing?.idNo ?? "");
+  // A case already on file keeps its own; otherwise the lead's NRIC is used so
+  // it is typed once. Only a lead with no NRIC leaves this empty for the agent.
+  const [idNo, setIdNo] = useState(existing?.idNo ?? lead.idNo?.trim() ?? "");
+  const idNoFromLead = !existing?.idNo && !!lead.idNo?.trim() && idNo.trim() === lead.idNo.trim();
   // The client portal logs in against this, so it is collected on the case
   // and written back to the lead on save rather than left to whoever
   // happened to fill in the lead form.
@@ -429,7 +435,14 @@ export function CaseForm({
           <Field label="Person covered">
             <input value={personCovered} onChange={(e) => setPersonCovered(e.target.value)} className={input} />
           </Field>
-          <Field label="ID no (required)" hint="The client portal identifies a client by their NRIC.">
+          <Field
+            label={idNoFromLead ? "ID no" : "ID no (required)"}
+            hint={
+              idNoFromLead
+                ? "Taken from the lead's NRIC. Change it here only if it is wrong."
+                : "The client portal identifies a client by their NRIC."
+            }
+          >
             <input
               value={idNo}
               onChange={(e) => setIdNo(e.target.value)}
