@@ -462,6 +462,8 @@ export function LeadDetailContent({
                   // The case form requires this and writes it back here, so
                   // it has to arrive already filled in when the lead has one.
                   email: lead.email,
+                  // Reused as the case's NRIC so it isn't typed twice.
+                  idNo: lead.id_no,
                   dateOfBirth: lead.date_of_birth,
                   gender: lead.gender,
                   isSmoker: lead.is_smoker,
