@@ -25,6 +25,8 @@ import {
   type NomineeInput,
   type PublicFormData,
 } from "@/lib/lead-form-fields";
+import { SearchableSelect } from "@/components/searchable-select";
+import { SECTOR_OTHERS } from "@/lib/employment-sectors";
 import { saveDraft, submitForm } from "./actions";
 import { DocumentUpload } from "./document-upload";
 import { CHECK_ICON, FormCardPage, FormHeader, FormIcon } from "./form-header";
@@ -173,6 +175,18 @@ function FieldControl({
       </label>
       {field.type === "textarea" ? (
         <textarea {...common} rows={3} maxLength={field.maxLength} placeholder={field.placeholder} className={`${INPUT} ${borderFor(invalid)} py-2.5`} />
+      ) : field.type === "combobox" ? (
+        <SearchableSelect
+          id={id}
+          value={value}
+          onChange={onChange}
+          options={(field.options ?? []).map((o) => o.value)}
+          fallback={SECTOR_OTHERS}
+          placeholder={field.placeholder}
+          invalid={invalid}
+          describedBy={describedBy}
+          className={`${INPUT} ${borderFor(invalid)} h-11 pr-9`}
+        />
       ) : field.type === "select" ? (
         <select {...common} className={`${INPUT} ${borderFor(invalid)} h-11`}>
           <option value="">Select…</option>

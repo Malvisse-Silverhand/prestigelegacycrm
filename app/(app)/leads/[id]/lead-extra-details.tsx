@@ -1,3 +1,6 @@
+import { BmiGauge } from "@/components/bmi-gauge";
+import { computeBmi } from "@/lib/bmi";
+import { sectorLabel } from "@/lib/employment-sectors";
 import type { LeadDetail } from "./data";
 
 function yesNo(v: boolean | null) {
@@ -24,7 +27,7 @@ function Item({ label, value }: { label: string; value: string | null }) {
  * labels. Collapsed until there is something in it.
  */
 export function LeadExtraDetails({ lead }: { lead: LeadDetail }) {
-  const groups: { title: string; items: { label: string; value: string | null }[] }[] = [
+  const groups: { title: string; items: { label: string; value: string | null; bmi?: boolean }[] }[] = [
     {
       title: "Identity",
       items: [
@@ -43,6 +46,7 @@ export function LeadExtraDetails({ lead }: { lead: LeadDetail }) {
     {
       title: "Employment",
       items: [
+        { label: "Sector", value: sectorLabel(lead.employment_sector, lead.employment_sector_other) },
         { label: "Company", value: lead.employer_name },
         { label: "Work location", value: lead.employer_address },
         { label: "Monthly income", value: lead.income_range },
@@ -76,6 +80,7 @@ export function LeadExtraDetails({ lead }: { lead: LeadDetail }) {
       items: [
         { label: "Height", value: lead.height_cm != null ? `${lead.height_cm} cm` : null },
         { label: "Weight", value: lead.weight_kg != null ? `${lead.weight_kg} kg` : null },
+        { label: "BMI", value: null, bmi: true },
         { label: "Medical condition", value: yesNo(lead.has_medical_condition) },
         ...(lead.has_medical_condition ? [{ label: "Condition details", value: lead.medical_condition_details }] : []),
       ],
@@ -91,7 +96,7 @@ export function LeadExtraDetails({ lead }: { lead: LeadDetail }) {
     },
   ];
 
-  const hasAny = groups.some((g) => g.items.some((i) => i.value));
+  const hasAny = groups.some((g) => g.items.some((i) => !i.bmi && i.value));
 
   return (
     <details open={hasAny} className="group mt-4 border-t border-sand-3 pt-3.5">
@@ -105,9 +110,21 @@ export function LeadExtraDetails({ lead }: { lead: LeadDetail }) {
           <div key={g.title}>
             <div className="text-[11px] font-bold tracking-[0.08em] text-green uppercase">{g.title}</div>
             <div className="mt-2 grid grid-cols-1 gap-x-5 gap-y-[12px] sm:grid-cols-2">
-              {g.items.map((i) => (
-                <Item key={i.label} label={i.label} value={i.value} />
-              ))}
+              {g.items.map((i) =>
+                i.bmi ? (
+                  // Auto-calculated from height + weight, right under them.
+                  // Internal only: this card is CRM-side and never reaches the
+                  // prospect form or the client portal.
+                  <div key={i.label} className="sm:col-span-2">
+                    <div className="text-[10.5px] font-bold tracking-[0.1em] text-taupe-2 uppercase">BMI</div>
+                    <div className="mt-1.5">
+                      <BmiGauge bmi={computeBmi(lead.height_cm, lead.weight_kg)} />
+                    </div>
+                  </div>
+                ) : (
+                  <Item key={i.label} label={i.label} value={i.value} />
+                ),
+              )}
             </div>
           </div>
         ))}

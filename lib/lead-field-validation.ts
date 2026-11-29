@@ -1,6 +1,7 @@
 import { MALAYSIAN_STATES, LEAD_SOURCES, OCCUPATION_CLASSES } from "@/lib/lead-constants";
 import { INTEREST_OPTIONS } from "@/lib/product-interest";
 import { getFormFields } from "@/lib/lead-form-fields";
+import { SECTOR_OTHERS } from "@/lib/employment-sectors";
 
 // Shared field validation/normalization for anything that writes to `leads`
 // against a fixed list -- manual create/edit (leads/actions.ts) and the
@@ -41,6 +42,7 @@ const EXTRA_TEXT_KEYS = [
   "nationality",
   "city",
   "employer_name",
+  "employment_sector_other",
   "employer_address",
   "medical_condition_details",
   "correspondence_address",
@@ -48,6 +50,7 @@ const EXTRA_TEXT_KEYS = [
   "bank_account_no",
 ] as const;
 const EXTRA_CHOICE_KEYS = [
+  "employment_sector",
   "marital_status",
   "race",
   "religion",
@@ -81,6 +84,9 @@ export function parseLeadExtras(formData: FormData): { values: Record<string, st
     if (v && options && !options.some((o) => o.value === v)) return { error: `Choose one of the options for ${fields.get(k)?.label ?? k}.` };
     values[k] = v || null;
   }
+
+  // A custom sector name only means something when the sector is "Others".
+  if (values.employment_sector !== SECTOR_OTHERS) values.employment_sector_other = null;
 
   const cpc = get("correspondence_postcode");
   if (cpc && !/^\d{5}$/.test(cpc)) return { error: "Correspondence postcode must be exactly 5 digits." };

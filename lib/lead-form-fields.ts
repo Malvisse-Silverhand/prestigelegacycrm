@@ -8,6 +8,7 @@
 // converted to the column's type on the server: "true"/"false" for booleans,
 // "" for unknown. A field's `key` IS the leads column it writes to.
 import { MALAYSIAN_STATES } from "@/lib/lead-constants";
+import { EMPLOYMENT_SECTORS, SECTOR_OTHERS } from "@/lib/employment-sectors";
 
 export type FormStage = 1 | 2;
 
@@ -22,7 +23,8 @@ export const FORM_STAGES: Record<FormStage, { label: string; description: string
   },
 };
 
-export type FormFieldType = "text" | "email" | "tel" | "date" | "number" | "textarea" | "select" | "radio";
+/** `combobox` is a `select` you can search; its value must still be one of `options`. */
+export type FormFieldType = "text" | "email" | "tel" | "date" | "number" | "textarea" | "select" | "radio" | "combobox";
 
 export type FormFieldOption = { value: string; label: string };
 
@@ -155,6 +157,26 @@ const STAGE2_EXTRA_FIELDS: FormField[] = [
     showIf: { key: "has_medical_condition", equals: "true" },
   },
   // Employment
+  {
+    key: "employment_sector",
+    label: "Employment sector",
+    type: "combobox",
+    section: "Employment",
+    required: true,
+    options: opts(EMPLOYMENT_SECTORS),
+    placeholder: "Search your sector…",
+    hint: "Type to search. Choose Others if yours is not listed.",
+  },
+  {
+    key: "employment_sector_other",
+    label: "Sector name",
+    type: "text",
+    section: "Employment",
+    required: true,
+    maxLength: 80,
+    placeholder: "e.g. Fisheries",
+    showIf: { key: "employment_sector", equals: SECTOR_OTHERS },
+  },
   { key: "employer_name", label: "Company name", type: "text", section: "Employment", required: true, maxLength: 120, hint: "Enter 'Tidak Bekerja' if not working." },
   { key: "employer_address", label: "Work location", type: "textarea", section: "Employment", maxLength: 300 },
   { key: "income_range", label: "Monthly income", type: "select", section: "Employment", required: true, options: opts(INCOME_RANGES) },
