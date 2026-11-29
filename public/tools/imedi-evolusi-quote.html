@@ -864,21 +864,40 @@
         +'<div class="t">'+t('lockT')+'<\/div><div class="d">'+t('lockD')+'<\/div><\/div><\/div>')
       +'<\/div>';
 
-    resEl.innerHTML=
-      (unlocked?profileHTML():'')
-      +'<div class="mq-rhead"><h2>'+t('rhead')+'<\/h2><p>'+t('rsub')+'<\/p><\/div>'
+    var plansHTML=
+      '<div class="mq-rhead"'+(leadId&&unlocked?' style="margin-top:28px"':'')+'><h2>'+t('rhead')+'<\/h2><p>'+t('rsub')+'<\/p><\/div>'
       +'<div class="mq-plans">'
         +planCard(0,t('opt1'),t('opt1tag'),p1,'RM150','RM1.5 Juta','',false)
         +'<div class="mq-div"><span>'+t('vs')+'<\/span><\/div>'
         +planCard(1,t('opt2'),t('opt2tag'),p2,'RM200','RM2.0 Juta',
             '<li>'+tick+'<span>'+t('pl6')+' <b>RM200<\/b><\/span><\/li>',true)
-      +'<\/div>'
-      +(unlocked?actionsHTML('-top'):gateHTML(false))
-      +'<div class="mq-disc">'+t('disc')+'<\/div>'
-      +'<div class="mq-flags">'+flags+'<\/div>'
-      +lockedBlock
-      +(unlocked?actionsHTML('-bot'):'')
-      +regenHTML();
+      +'<\/div>';
+
+    if(leadId&&unlocked){
+      /* CRM mode: the agent already knows the client, so the contribution
+         figures sit at the bottom -- benefits first, then the price, then the
+         action buttons (Download PDF / Save to Lead) directly beneath it.
+         Same figures, layout only. The public embed keeps the price-first
+         order below, where the price is what draws a visitor into the gate. */
+      resEl.innerHTML=
+        profileHTML()
+        +'<div class="mq-flags">'+flags+'<\/div>'
+        +lockedBlock
+        +plansHTML
+        +'<div class="mq-disc">'+t('disc')+'<\/div>'
+        +actionsHTML('-bot')
+        +regenHTML();
+    }else{
+      resEl.innerHTML=
+        (unlocked?profileHTML():'')
+        +plansHTML
+        +(unlocked?actionsHTML('-top'):gateHTML(false))
+        +'<div class="mq-disc">'+t('disc')+'<\/div>'
+        +'<div class="mq-flags">'+flags+'<\/div>'
+        +lockedBlock
+        +(unlocked?actionsHTML('-bot'):'')
+        +regenHTML();
+    }
 
     countUp($('mq-num0'),p1);countUp($('mq-num1'),p2);
     bindResult();
