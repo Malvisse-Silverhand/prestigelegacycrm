@@ -444,22 +444,30 @@ function validateFields(fields: FormField[], values: FormValues, today: string):
 }
 
 /**
- * Validates the nominee list. Errors are keyed `nominees` (list-level) or
- * `nominees.<index>.<field>`. At least one nominee, at most four, and the
- * shares must add up to 100.
+ * A nominee card the prospect never touched. Share is ignored: the first card
+ * is pre-filled with 100, which does not make it a real nominee.
+ */
+export function isBlankNominee(n: NomineeInput): boolean {
+  return !n.name.trim() && !n.id_no.trim() && !n.relationship.trim() && !n.phone.trim() && !(n.date_of_birth ?? "").trim();
+}
+
+/**
+ * Validates the nominee list. Nominees are optional: blank cards are skipped
+ * and an empty list is fine. Errors are keyed `nominees` (list-level) or
+ * `nominees.<index>.<field>` (index in the list as given). At most four, and
+ * the shares of the filled cards must add up to 100.
  */
 export function validateNominees(nominees: NomineeInput[], today: string): FieldErrors {
   const errors: FieldErrors = {};
-  if (nominees.length === 0) {
-    errors.nominees = "Add at least one nominee.";
-    return errors;
-  }
   if (nominees.length > MAX_NOMINEES) {
     errors.nominees = `You can add up to ${MAX_NOMINEES} nominees.`;
     return errors;
   }
   let total = 0;
+  let filled = 0;
   nominees.forEach((n, i) => {
+    if (isBlankNominee(n)) return;
+    filled += 1;
     const at = (field: string) => `nominees.${i}.${field}`;
     if (!n.name.trim()) errors[at("name")] = "Name is required.";
     else if (n.name.trim().length > 120) errors[at("name")] = "Name is too long.";
@@ -478,10 +486,16 @@ export function validateNominees(nominees: NomineeInput[], today: string): Field
       errors[at("date_of_birth")] = "Enter a valid date.";
     }
   });
-  if (!Object.keys(errors).some((k) => k.endsWith("share_percent")) && Math.abs(total - 100) > 0.001) {
+  if (filled > 0 && !Object.keys(errors).some((k) => k.endsWith("share_percent")) && Math.abs(total - 100) > 0.001) {
     errors.nominees = `Nominee shares must add up to 100% (currently ${Math.round(total * 100) / 100}%).`;
   }
   return errors;
+}
+
+/** Adds "Nominee 2: " to a nominee field error for the summary list; others pass through. */
+export function labelFieldError(key: string, message: string): string {
+  const m = /^nominees\.(\d+)\./.exec(key);
+  return m ? `Nominee ${Number(m[1]) + 1}: ${message}` : message;
 }
 
 // ---- Link lifecycle (shared by CRM UI and public page) ----------------------

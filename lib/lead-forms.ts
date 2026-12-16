@@ -33,6 +33,7 @@ import {
   validateCoveredValues,
   validateFormValues,
   validateNominees,
+  isBlankNominee,
   type CoveredPersonInput,
   type DocumentKind,
   type DocumentSubject,
@@ -401,7 +402,7 @@ function sanitizeNominees(input: unknown): NomineeInput[] {
       share_percent: str(r.share_percent, 6),
       date_of_birth: str(r.date_of_birth, 10),
     };
-  });
+  }).filter((n) => !isBlankNominee(n));
 }
 
 // ---- Save progress ------------------------------------------------------------
@@ -679,7 +680,8 @@ export async function submitLeadForm(
     }));
     // Upsert then trim, never delete-then-insert: a failure in between must
     // not leave the lead with no nominees at all.
-    const { error: upsertError } = await admin.from("lead_nominees").upsert(rows, { onConflict: "lead_id,position" });
+    const { error: upsertError } =
+      rows.length > 0 ? await admin.from("lead_nominees").upsert(rows, { onConflict: "lead_id,position" }) : { error: null };
     if (upsertError) {
       Sentry.captureException(upsertError, { tags: { area: "lead_form", step: "nominees" } });
       return { error: "Couldn't save your nominees. Please try again." };
