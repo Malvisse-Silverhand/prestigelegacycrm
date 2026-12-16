@@ -18,6 +18,8 @@ import {
   validateCoveredValues,
   validateFormValues,
   validateNominees,
+  isBlankNominee,
+  labelFieldError,
   type CoveredPersonInput,
   type FieldErrors,
   type FormField,
@@ -349,7 +351,8 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
   const savingRef = useRef(false);
   const uid = useId();
 
-  const total = nominees.reduce((sum, n) => sum + (Number(n.share_percent) || 0), 0);
+  const filledNominees = nominees.filter((n) => !isBlankNominee(n));
+  const total = filledNominees.reduce((sum, n) => sum + (Number(n.share_percent) || 0), 0);
   const totalRounded = Math.round(total * 100) / 100;
 
   function setValue(key: string, value: string) {
@@ -518,7 +521,7 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
                 {errorEntries.map(([key, message]) => (
                   <li key={key}>
                     <button type="button" onClick={() => focusField(key)} className="text-left underline underline-offset-2">
-                      {message}
+                      {labelFieldError(key, message)}
                     </button>
                   </li>
                 ))}
@@ -560,7 +563,7 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
                   Nominees
                 </h2>
                 <p className="mt-1 text-[11.5px] font-medium leading-relaxed text-taupe">
-                  Add up to {MAX_NOMINEES} people who will receive the benefit. Their shares must add up to 100%.
+                  Optional but recommended. Add up to {MAX_NOMINEES} people who will receive the benefit; their shares must add up to 100%. If you don&rsquo;t want to add one now, leave this blank.
                 </p>
                 <div className="mt-4 flex flex-col gap-3.5">
                   {nominees.map((n, i) => (
@@ -579,9 +582,11 @@ export function FormView({ token, form, today, expiresLabel }: { token: string; 
                 <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
                   <p
                     aria-live="polite"
-                    className={`text-[12px] font-bold ${Math.abs(total - 100) < 0.001 ? "text-navy" : "text-alert-red"}`}
+                    className={`text-[12px] font-bold ${filledNominees.length === 0 || Math.abs(total - 100) < 0.001 ? "text-navy" : "text-alert-red"}`}
                   >
-                    Total share: {totalRounded}% {Math.abs(total - 100) < 0.001 ? "(OK)" : "(must be 100%)"}
+                    {filledNominees.length === 0
+                      ? "No nominee added (optional)"
+                      : `Total share: ${totalRounded}% ${Math.abs(total - 100) < 0.001 ? "(OK)" : "(must be 100%)"}`}
                   </p>
                   {nominees.length < MAX_NOMINEES && (
                     <button
